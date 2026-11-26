@@ -1,0 +1,195 @@
+name: Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-release:
+    name: Build macOS x86_64 (Kext & App)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect toolchain environment
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          CC_KEXT_PATH="$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a"
+          echo "Runner arch: $(uname -m)"
+          echo "macOS version: $(sw_vers -productVersion)"
+          echo "SDK: $SDK_PATH"
+          echo "CC_KEXT: $CC_KEXT_PATH"
+          clang --version | head -n 1
+          swiftc --version | head -n 1
+          test -d "$SDK_PATH/System/Library/Frameworks/Kernel.framework/Headers"
+          test -f "$CC_KEXT_PATH"
+
+      - name: Build AcerBatteryLimit.kext and AcerBatteryLimit.app
+        run: |
+          set -euo pipefail
+          make clean all \
+            SDK="$(xcrun --sdk macosx --show-sdk-path)" \
+            CC_KEXT="$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.cc_kext.a"
+
+      - name: Verify binaries, plists, and code signature
+        run: |
+          set -euo pipefail
+          KEXT_BIN="build/AcerBatteryLimit.kext/Contents/MacOS/AcerBatteryLimit"
+          APP_BIN="build/AcerBatteryLimit.app/Contents/MacOS/AcerBatteryLimit"
+
+          KEXT_INFO="$(file "$KEXT_BIN")"
+          APP_INFO="$(file "$APP_BIN")"
+          echo "$KEXT_INFO"
+          echo "$APP_INFO"
+
+          echo "$KEXT_INFO" | grep -q "Mach-O 64-bit kext bundle x86_64"
+          echo "$APP_INFO" | grep -q "Mach-O 64-bit executable x86_64"
+
+          plutil -lint \
+            build/AcerBatteryLimit.kext/Contents/Info.plist \
+            build/AcerBatteryLimit.app/Contents/Info.plist
+
+          codesign --verify --deep --strict --verbose=2 build/AcerBatteryLimit.app
+
+          if [ "$(uname -m)" = "x86_64" ]; then
+            kmutil libraries --arch x86_64 --xml --bundle-path build/AcerBatteryLimit.kext
+          fi
+
+      - name: Package release archive and checksums
+        id: package
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUNDLE_VER="$(plutil -extract CFBundleShortVersionString raw kext/Info.plist)"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+            ARCHIVE_LABEL="$RELEASE_TAG"
+            HEADING="AcerBatteryLimit ${RELEASE_TAG}"
+          else
+            RELEASE_TAG="latest-build"
+            ARCHIVE_LABEL="latest"
+            HEADING="AcerBatteryLimit v${BUNDLE_VER} — Auto Build (${SHORT_SHA})"
+          fi
+
+          ZIP_NAME="AcerBatteryLimit-${ARCHIVE_LABEL}-macOS-x86_64.zip"
+          STAGE_DIR="dist/stage/AcerBatteryLimit-${ARCHIVE_LABEL}"
+
+          rm -rf dist
+          mkdir -p "$STAGE_DIR"
+          cp -R build/AcerBatteryLimit.kext "$STAGE_DIR/"
+          cp -R build/AcerBatteryLimit.app "$STAGE_DIR/"
+          cp README.md LICENSE "$STAGE_DIR/"
+
+          ditto -c -k --norsrc --keepParent "$STAGE_DIR" "dist/${ZIP_NAME}"
+          rm -rf dist/stage
+
+          (
+            cd dist
+            shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt
+          )
+
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SHA256_VAL="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+
+          cat <<EOF > dist/RELEASE_NOTES.md
+          ## ${HEADING}
+
+          - **Commit:** \`${SHORT_SHA}\` — ${COMMIT_MSG}
+          - **Arsitektur:** \`x86_64\` (Hackintosh macOS)
+          - **Isi Paket (\`${ZIP_NAME}\`):**
+            - \`AcerBatteryLimit.kext\` (v${BUNDLE_VER}) — salin ke \`EFI/OC/Kexts/\` dan daftarkan di \`config.plist\`
+            - \`AcerBatteryLimit.app\` (v${BUNDLE_VER}) — salin ke \`/Applications/\`
+          - **SHA-256:** \`${SHA256_VAL}\`
+
+          > Lihat panduan lengkap pemasangan & keamanan di [README.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/README.md).
+          EOF
+
+          {
+            echo "release_tag=${RELEASE_TAG}"
+            echo "zip_name=${ZIP_NAME}"
+            echo "short_sha=${SHORT_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload workflow build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AcerBatteryLimit-${{ steps.package.outputs.release_tag }}-${{ steps.package.outputs.short_sha }}
+          path: |
+            dist/${{ steps.package.outputs.zip_name }}
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish rolling release on main push
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.package.outputs.release_tag }}"
+          SHORT_SHA="${{ steps.package.outputs.short_sha }}"
+          ZIP_PATH="dist/${{ steps.package.outputs.zip_name }}"
+
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/${TAG}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Latest Build (main @ ${SHORT_SHA})" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --prerelease
+            gh release upload "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt \
+              --title "Latest Build (main @ ${SHORT_SHA})" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --prerelease
+          fi
+
+      - name: Publish versioned release on tag push
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.package.outputs.release_tag }}"
+          ZIP_PATH="dist/${{ steps.package.outputs.zip_name }}"
+
+          if [[ "$TAG" == *-* ]]; then
+            RELEASE_FLAG="--prerelease"
+          else
+            RELEASE_FLAG="--latest"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "AcerBatteryLimit ${TAG}" \
+              --notes-file dist/RELEASE_NOTES.md \
+              "$RELEASE_FLAG"
+            gh release upload "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" dist/SHA256SUMS.txt \
+              --title "AcerBatteryLimit ${TAG}" \
+              --notes-file dist/RELEASE_NOTES.md \
+              "$RELEASE_FLAG"
+          fi

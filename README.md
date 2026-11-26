@@ -1,5 +1,7 @@
 # AcerBatteryLimit for macOS (Hackintosh)
 
+[![Build & Release](https://github.com/TomiSaputraa/AcerBatteryLimit/actions/workflows/release.yml/badge.svg)](https://github.com/TomiSaputraa/AcerBatteryLimit/actions/workflows/release.yml)
+[![Releases](https://img.shields.io/github/v/release/TomiSaputraa/AcerBatteryLimit?include_prereleases&label=release)](https://github.com/TomiSaputraa/AcerBatteryLimit/releases)
 ![Platform](https://img.shields.io/badge/platform-macOS%20x86__64%20(Hackintosh)-blue)
 ![Version](https://img.shields.io/badge/version-1.1.0-brightgreen)
 ![Bootloader](https://img.shields.io/badge/bootloader-OpenCore-orange)
@@ -78,6 +80,9 @@ flowchart LR
 
 ```text
 AcerBatteryLimit/
+├── .github/
+│   └── workflows/
+│       └── release.yml         # Auto-build & publish GitHub Releases via macOS runner
 ├── Makefile                    # Build kext & app sekaligus
 ├── shared/
 │   └── AcerBatteryProtocol.h   # Definisi struct packed & selector IOUserClient (bersama C++/Swift)
@@ -94,6 +99,20 @@ AcerBatteryLimit/
     ├── Info.plist              # Bundle metadata (LSUIElement = true)
     └── Makefile                # Build script swiftc + ad-hoc codesign
 ```
+
+---
+
+## Download Siap Pakai (GitHub Releases)
+
+Tidak perlu compile manual jika hanya ingin langsung memakai binary siap pakai:
+
+1. Buka halaman [**GitHub Releases**](https://github.com/TomiSaputraa/AcerBatteryLimit/releases).
+2. Unduh file `AcerBatteryLimit-*-macOS-x86_64.zip` (berisi `AcerBatteryLimit.kext` dan `AcerBatteryLimit.app` yang sudah dibuild otomatis lewat GitHub Actions).
+3. *(Opsional)* Verifikasi integritas file dengan `SHA256SUMS.txt`:
+   ```bash
+   shasum -a 256 -c SHA256SUMS.txt
+   ```
+4. Ekstrak `.zip`, lalu ikuti langkah pada bagian [**Panduan Instalasi (OpenCore)**](#panduan-instalasi-opencore) di bawah.
 
 ---
 
